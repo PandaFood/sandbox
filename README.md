@@ -76,16 +76,18 @@ podman CLI itself runs as root (via sudo).
   while keeping full visibility. The podman network is created with
   `--disable-dns` so host dnsmasq can own gateway:53.
 - **gVisor (runsc)** intercepts syscalls in userspace — the kernel boundary
-  for executed untrusted-derived code. Falls back to `runc` (with a warning)
-  if runsc is not installed.
+  for executed untrusted-derived code. Installed by `setup.sh` from Google's
+  apt repo and auto-selected as the runtime; falls back to crun/runc (with a
+  warning) if runsc is unavailable.
 
 ## Requirements
 
 - A disposable Debian 13 (trixie) VM or bare-metal machine with a normal
   internet connection and root access (console or SSH with sudo).
-- **gVisor recommended**: install runsc per the
-  [official guide](https://gvisor.dev/docs/user_guide/install/) (not in
-  Debian's repos), then re-run `setup.sh`. Without it the kernel attack
+- **gVisor installed by default**: `setup.sh` installs runsc from Google's
+  apt repo (per the [official guide](https://gvisor.dev/docs/user_guide/install/);
+  not in Debian's repos; requires Linux 5.9+, x86_64 or arm64). Opt out with
+  `SANDBOX_INSTALL_GVISOR=0 sudo ./setup.sh`. Without it the kernel attack
   surface is contained only by cap-drop + no-new-privileges + the
   unprivileged workload user.
 - VM lifecycle (create/destroy/snapshot) is intentionally **out of scope** —
@@ -199,8 +201,9 @@ but the agent won't work until the proxy env is honored.
 - **Kernel/gVisor escape.** The workload runs as UID 1000 (unprivileged on
   the host) and `no-new-privileges` blocks setuid escalation inside the
   container; a container-runtime escape would land as host UID 1000, and a
-  kernel exploit could still reach root. runsc shrinks the kernel attack
-  surface dramatically but is not a formal guarantee — install gVisor.
+  kernel exploit could still reach root. runsc (installed by setup.sh)
+  shrinks the kernel attack surface dramatically but is not a formal
+  guarantee.
 - **Denial of service** within the container is bounded by the resource
   limits (pids/memory/cpus) and the ephemeral filesystem.
 - **Dependency installation at run time fails** — the network is
@@ -382,7 +385,7 @@ Notes:
 - **Changes to squid.conf don't take effect:** use `systemctl restart
   squid`, not just `reload` — and note `setup.sh` overwrites
   `/etc/squid/squid.conf` from the repo template on every run.
-- **runsc problems (container won't start):** set `SANDBOX_RUNTIME=runc`
+- **runsc problems (container won't start):** set `SANDBOX_RUNTIME=crun`
   in `/etc/sandbox/sandbox-env.sh` to fall back (with the reduced kernel
   containment noted above), and check
   [gVisor's docs](https://gvisor.dev/docs/).

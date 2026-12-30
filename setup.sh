@@ -36,6 +36,23 @@ apt-get install -y podman squid dnsmasq nftables curl ca-certificates python3
 # NOTE: uv is installed inside the image via pip (not packaged in Debian
 # trixie) — see Containerfile.
 
+echo "== 1b/7: installing gVisor (runsc) from Google's apt repo =="
+# gVisor is part of the containment design (kernel boundary for executed
+# untrusted-derived code). runsc is not in Debian's repos, so add Google's
+# repo per https://gvisor.dev/docs/user_guide/install/ (requires Linux 5.9+,
+# x86_64 or arm64). Opt out with SANDBOX_INSTALL_GVISOR=0.
+if [[ "${SANDBOX_INSTALL_GVISOR:-1}" == "1" ]] && ! command -v runsc >/dev/null 2>&1; then
+  apt-get install -y apt-transport-https gnupg
+  curl -fsSL https://gvisor.dev/archive.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" > /etc/apt/sources.list.d/gvisor.list
+  apt-get update
+  apt-get install -y runsc
+elif command -v runsc >/dev/null 2>&1; then
+  echo "runsc already installed"
+else
+  echo "gVisor install skipped (SANDBOX_INSTALL_GVISOR=0) — kernel containment reduced"
+fi
+
 echo "== 2/7: creating state dirs (owned by UID $SANDBOX_UID = container user) =="
 mkdir -p "$STATE_DIR/work" "$STATE_DIR/vibe-home" /etc/sandbox
 chown -R "$SANDBOX_UID:$SANDBOX_UID" "$STATE_DIR"
