@@ -32,11 +32,16 @@ else
 fi
 
 echo "== Test 3: proxied non-allowlisted domain denied =="
-code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -x "$PROXY" https://example.com/ 2>/dev/null)
-if [[ "$code" == "403" ]]; then
-  echo "PASS (HTTP 403 from proxy; check for TCP_DENIED in Squid's access log)"
+# When Squid refuses a CONNECT tunnel, curl exits non-zero (56) and reports
+# http_code 000 — it never receives a response from the destination. A real
+# response (200/301/...) would mean the allowlist is broken. Plain-HTTP
+# proxying may surface 403 directly; accept both refusal shapes.
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -x "$PROXY" https://example.com/ 2>/dev/null)
+rc=$?
+if [[ "$code" == "000" || "$code" == "403" ]]; then
+  echo "PASS (tunnel refused: curl rc=$rc http_code=$code — confirm TCP_DENIED in Squid's access log)"
 else
-  echo "FAIL (expected 403, got ${code:-no response})"
+  echo "FAIL (got HTTP $code from example.com through the proxy — allowlist broken?)"
   fail=1
 fi
 

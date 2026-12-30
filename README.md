@@ -154,8 +154,10 @@ runtime and network as `run.sh`) and prints PASS/FAIL:
    `example.com` fails. If this succeeds, the container has a route around
    the proxy and the design is void — stop and fix before proceeding.
 3. **Proxied other domains denied** — `curl` via the proxy to `example.com`
-   returns `403` and produces a `TCP_DENIED` line in Squid's access log.
-   (If you allowlist `example.com` itself, use a different domain here.)
+   cannot establish the tunnel (curl exit 56 / http_code 000, or a direct
+   403) and Squid logs `TCP_DENIED/403` in its access log (verify.sh also
+   confirms the log line host-side). If you allowlist `example.com`
+   itself, use a different domain here.
 4. **DNS queries logged** — the container's DNS lookups appear in the
    dnsmasq query log.
 5. **DNS resolution refused** — a real domain does NOT resolve (dnsmasq has

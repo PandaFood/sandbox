@@ -31,6 +31,15 @@ podman run --rm \
   "$IMAGE" /home/analyst/verify-inner.sh || rc=1
 
 echo
+echo "== Test 3 (host-side confirmation): denial logged in Squid =="
+if grep -q "TCP_DENIED" /var/log/squid/access.log 2>/dev/null; then
+  echo "PASS (TCP_DENIED present in /var/log/squid/access.log)"
+else
+  echo "FAIL (no TCP_DENIED in /var/log/squid/access.log)"
+  rc=1
+fi
+
+echo
 echo "== Test 4: DNS query logged on host =="
 if grep -q "dnslog-test" /var/log/dnsmasq-sandbox.log 2>/dev/null; then
   echo "PASS (query found in /var/log/dnsmasq-sandbox.log)"
