@@ -322,10 +322,12 @@ Setup:
 1. **Allowlist the auth endpoints.** Uncomment the `acl oidc` example in
    `squid.conf` (and its allow line above `deny all`), then re-run
    `sudo ./setup.sh` or `sudo systemctl restart squid`. The CLI-side
-   device-flow endpoints live on `console.mistral.ai`; API calls use
-   `api.mistral.ai` (already allowed). **Verify at build time:** run the
-   sign-in while watching `sudo tail -f /var/log/squid/access.log` and
-   allowlist any additional hosts that show up as `TCP_DENIED`.
+   device-flow endpoints live on `console.mistral.ai` **and
+   `auth.mistral.ai`** (the repo's example covers both — verified via the
+   deny log during a real device flow); API calls use `api.mistral.ai`
+   (already allowed). **Verify at build time:** run the sign-in while
+   watching `sudo tail -f /var/log/squid/access.log` and allowlist any
+   additional hosts that show up as `TCP_DENIED`.
 2. **Sign in once:** `sudo ./auth-setup.sh` — in the wizard choose the
    device-code sign-in, open the printed URL in any browser (your phone
    works), and enter the code. (An API key can also be stored here instead
