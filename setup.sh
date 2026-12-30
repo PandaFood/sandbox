@@ -39,14 +39,17 @@ as_sandbox() {
 echo "== 1/6: installing packages =="
 apt-get update
 apt-get install -y podman uidmap squid dnsmasq nftables curl ca-certificates python3
-# NOTE: the Containerfile also needs `uv` (apt package). If your Debian
-# release does not package it, install it from https://docs.astral.sh/uv/
-# before the image build step below.
+# NOTE: uv is installed inside the image via pip (it is not packaged in
+# Debian trixie) — see Containerfile.
 
 echo "== 2/6: creating dedicated user '$SANDBOX_USER' =="
 id "$SANDBOX_USER" &>/dev/null || useradd --create-home --shell /bin/bash "$SANDBOX_USER"
 grep -q "^$SANDBOX_USER:" /etc/subuid || echo "$SANDBOX_USER:100000:65536" >> /etc/subuid
 grep -q "^$SANDBOX_USER:" /etc/subgid || echo "$SANDBOX_USER:100000:65536" >> /etc/subgid
+# Linger gives the sandbox user a systemd session at boot: proper cgroup
+# delegation (so --pids-limit/--memory/--cpus are actually enforced) and a
+# stable XDG_RUNTIME_DIR for rootless podman.
+loginctl enable-linger "$SANDBOX_USER" 2>/dev/null || true
 
 echo "== 3/6: internal podman network '$NET' (subnet $SUBNET, gateway $GW) =="
 if as_sandbox podman network inspect "$NET" >/dev/null 2>&1; then

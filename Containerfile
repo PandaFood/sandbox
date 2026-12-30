@@ -15,10 +15,9 @@ RUN apt-get update \
       ca-certificates \
       curl \
       git \
-      uv \
+      python3-pip \
       build-essential \
       python3 \
-      python3-pip \
       python3-venv \
       nodejs \
       npm \
@@ -32,12 +31,17 @@ RUN apt-get update \
 # is proxy-only, so the agent cannot apt/pip/npm-install new packages
 # unless you deliberately allowlist those registries in squid.conf.
 
+# uv is NOT packaged in Debian trixie — install it from PyPI.
+# (--break-system-packages is fine inside a disposable image.)
+RUN python3 -m pip install --break-system-packages uv
+
 # Install Mistral Vibe as a uv-managed tool (system-wide, readable by all).
+# Uses the system Python (3.13 on trixie; mistral-vibe requires >=3.12).
 # Pin the version for reproducibility if desired: mistral-vibe==<version>
 ENV UV_TOOL_DIR=/opt/uv-tools \
     UV_TOOL_BIN_DIR=/usr/local/bin \
     UV_PYTHON_INSTALL_DIR=/opt/uv-python
-RUN uv tool install --python 3.14 mistral-vibe \
+RUN uv tool install --python /usr/bin/python3 mistral-vibe \
  && chmod -R a+rX /opt/uv-tools /opt/uv-python
 
 # Unprivileged user inside the container; the agent runs as this user.

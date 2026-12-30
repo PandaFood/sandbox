@@ -336,7 +336,14 @@ Notes:
 - **Toolchains:** edit the package list in the `Containerfile` and re-run
   `setup.sh` to rebuild the image.
 
-## Troubleshooting
+- **Resource limits not enforced / cgroup warnings from podman** ("no
+  systemd user session available"): `setup.sh` runs `loginctl enable-linger`
+  for the sandbox user — without a user session, rootless podman falls back
+  to cgroupfs and `--pids-limit`/`--memory`/`--cpus` may not be enforced.
+  If you skipped setup, run `sudo loginctl enable-linger sandbox`.
+- **Image build fails with `Unable to locate package uv`:** fixed — uv is
+  not packaged in Debian trixie; the Containerfile now installs it via pip.
+  Pull the latest repo and re-run `setup.sh`.
 
 - **Rootless podman fails with `XDG_RUNTIME_DIR` errors** (e.g. when running
   `sudo -u sandbox ./run.sh`): `sudo -u` does not set `XDG_RUNTIME_DIR`.
