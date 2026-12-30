@@ -1,6 +1,6 @@
 # sandbox — isolated environment for AI work on untrusted code
 
-A general-purpose recipe for working with an untrusted codebase using an AI
+A general-purpose recipe for working with an untrusted codebase with an AI
 coding agent ([Mistral Vibe](https://github.com/mistralai/mistral-vibe))
 inside a disposable, network-isolated container on a single disposable VM.
 Analyze it, explain it, transform it, test it — the agent reads the
@@ -23,9 +23,10 @@ writes its output to `/work`. Two risks drive the design:
 
 Design consequences:
 
-- Containment rests on the **container boundary** (rootless podman, gVisor
-  runtime, cap-drop, resource limits, ephemeral filesystem) and the
-  **network** (sole egress is a host Squid allowlist; DNS is log-and-refuse).
+- Containment rests on the **container boundary** (podman, gVisor runtime,
+  cap-drop, no-new-privileges, resource limits, ephemeral filesystem) and
+  the **network** (sole egress is a host Squid allowlist; DNS is
+  log-and-refuse).
 - The enforcement point (proxy + firewall) sits on the **host**, outside the
   untrusted container.
 - Legitimate egress is exactly one destination: `api.mistral.ai:443`.
@@ -34,66 +35,81 @@ Design consequences:
 
 ```
 VM (Debian 13, trusted host, normal internet connection)
-├── host:   Squid (allowlist forward proxy) + nftables + dnsmasq (log-and-refuse DNS)
-└── container (untrusted zone, rootless podman, gVisor/runsc runtime):
-    AI agent + toolchains
+├── host:   Squid (allowlist proxy, :3128) + dnsmasq (log-and-refuse DNS, :53)
+│           + nftables (only the sandbox subnet may reach those ports)
+└── container (untrusted zone, ROOTFUL podman, internal network):
+    AI agent + toolchains, running as unprivileged user 'analyst' (UID 1000)
       /code  (ro) — untrusted repo, never executed from, never trusted
-      /work  (rw) — agent's output (host dir); TREAT AS UNTRUSTED
+      /work  (rw) — agent's output (/var/lib/sandbox/work); TREAT AS UNTRUSTED
       analysis dir (cwd) — clean dir with the hardened agent config (trusted)
-    network: internal podman network only; sole egress = host Squid :3128
-    limits: --pids-limit / --memory / --cpus, cap-drop ALL, ephemeral fs
+    network: internal podman network (--internal --disable-dns);
+             container can reach ONLY the host gateway (proxy/DNS)
+    limits: --pids-limit / --memory / --cpus, cap-drop ALL,
+            no-new-privileges, ephemeral fs
 ```
 
-Traffic flow:
+Traffic flow (verified on Debian 13 / podman 5.4):
 
 ```
-container --(internal network)--> host nftables
-   ├── allow: container -> host:3128 (Squid) and host:53 (dnsmasq, log-and-refuse)
-   ├── deny + log: everything else from the container subnet
-   └── Squid --> internet: allow api.mistral.ai:443 only; deny + log all else
+container --(internal network)--> host gateway 10.89.0.1
+   ├── :3128 Squid --> internet: allow api.mistral.ai:443 only; deny + log all else
+   ├── :53   dnsmasq --> log query, REFUSE resolution (log-and-refuse)
+   └── anything else (outbound internet, host LAN): blocked by the
+       --internal network + nftables
 ```
+
+**Why rootful podman:** verified empirically on Debian 13 / podman 5.4.2 —
+rootless podman containers **cannot reach host services at all** (no
+host-visible gateway; outbound only via pasta on non-internal networks),
+while rootful internal networks give exactly the required topology:
+container → host gateway only, outbound blocked. The workload still runs
+unprivileged: the image's `analyst` user (UID 1000) maps to host UID 1000,
+`cap-drop ALL` + `no-new-privileges` block in-container privilege
+escalation, and gVisor (when installed) contains kernel attacks. The
+podman CLI itself runs as root (via sudo).
 
 - **No TLS interception.** Squid tunnels `CONNECT` — it sees `hostname:port`,
   never content. TLS stays end-to-end.
 - **DNS is log-and-refuse**: the container needs no DNS (the proxy is reached
   by IP; Squid resolves allowlisted domains host-side), so dnsmasq logs every
   query and refuses all resolution — closing the DNS-exfiltration channel
-  while keeping full visibility.
+  while keeping full visibility. The podman network is created with
+  `--disable-dns` so host dnsmasq can own gateway:53.
 - **gVisor (runsc)** intercepts syscalls in userspace — the kernel boundary
   for executed untrusted-derived code. Falls back to `runc` (with a warning)
   if runsc is not installed.
-- **Rootless podman** runs as a dedicated unprivileged user: no root daemon,
-  and container-root maps to that user (an escape lands as a minimal user).
 
 ## Requirements
 
 - A disposable Debian 13 (trixie) VM or bare-metal machine with a normal
-  internet connection and root access (console or SSH).
+  internet connection and root access (console or SSH with sudo).
 - **gVisor recommended**: install runsc per the
   [official guide](https://gvisor.dev/docs/user_guide/install/) (not in
   Debian's repos), then re-run `setup.sh`. Without it the kernel attack
-  surface is contained only by rootless + cap-drop.
+  surface is contained only by cap-drop + no-new-privileges + the
+  unprivileged workload user.
 - VM lifecycle (create/destroy/snapshot) is intentionally **out of scope** —
   use your hypervisor's tooling. Snapshot the VM after `setup.sh`.
 
 ## Quick start
 
 ```bash
-# on the VM, as root:
+# on the VM, clone anywhere root can read (e.g. your own home):
 git clone <this-repo> ~/sandbox
 cd ~/sandbox
 sudo ./setup.sh          # installs podman/squid/dnsmasq/nftables, applies configs,
-                         # detects runsc, creates the rootless network, builds the image
+                         # creates the internal network, builds the image (rootful)
 
 # run the verification tests (fail-closed checks — do not skip):
-sudo -u sandbox ./verify.sh
+sudo ./verify.sh
 
-# work with a codebase (as the dedicated user; SEPARATE, capped API key):
-sudo -u sandbox MISTRAL_API_KEY=<separate-capped-key> ./run.sh /path/to/untrusted-code
-# optional second arg: work dir for the agent's output (default: ~/work)
+# work with a codebase (SEPARATE, capped API key):
+sudo MISTRAL_API_KEY=<separate-capped-key> ./run.sh /path/to/untrusted-code
+# optional second arg: work dir for the agent's output
+#   (default: /var/lib/sandbox/work)
 # alternative auth: one-time OIDC subscription sign-in instead of a key —
-#   sudo -u sandbox ./auth-setup.sh   (see "Using your subscription (OIDC)" below)
-# then just: sudo -u sandbox ./run.sh /path/to/untrusted-code
+#   sudo ./auth-setup.sh   (see "Using your subscription (OIDC)" below)
+# then just: sudo ./run.sh /path/to/untrusted-code
 
 # in another pane, watch for denied egress attempts:
 sudo tail -f /var/log/squid/access.log | grep --line-buffered DENIED
@@ -104,27 +120,33 @@ sudo tail -f /var/log/dnsmasq-sandbox.log
 The agent reads `/code`, writes output to `/work`, and can run allowlisted
 build/test commands (python3, node, npm, make, go, cargo, …). Raw shells
 (`bash -c`) and anything not allowlisted prompt you — you are present and
-watching.
+watching. Output files in `/var/lib/sandbox/work` are owned by UID 1000
+(the container user maps to host UID 1000 — your own user on a typical
+single-user VM).
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `setup.sh` | Run once as root on the VM. Installs packages, creates the `sandbox` user, installs configs (substituting the detected podman network subnet/gateway), detects runsc, builds the image. |
-| `squid.conf` | Allowlist proxy config. Template — `setup.sh` substitutes `__SANDBOX_SUBNET__` / `__SANDBOX_GW__`. |
-| `nftables.conf` | Defense-in-depth firewall rules for the container subnet. Same substitution. |
-| `dnsmasq-sandbox.conf` | Log-and-refuse DNS for the container. Same substitution. |
-| `Containerfile` | Image: Debian slim + Vibe + common toolchains + unprivileged user + hardened agent config. Edit the toolchain set per codebase. |
+| `setup.sh` | Run once as root. Installs packages, creates state dirs, creates the internal network (explicit subnet/gateway, DNS disabled), installs configs, restarts services, builds the image (rootful), writes `/etc/sandbox/sandbox-env.sh`. |
+| `squid.conf` | Allowlist proxy config (wildcard listen; subnet ACL + nftables restrict access). Template — `setup.sh` substitutes `__SANDBOX_SUBNET__` / `__SANDBOX_GW__`. |
+| `nftables.conf` | Additive `inet sandbox` table: input rules (only sandbox subnet may reach :3128/:53) + forward defense-in-depth. Does NOT flush the ruleset (netavark's rules stay intact). |
+| `dnsmasq-sandbox.conf` | Log-and-refuse DNS drop-in; `setup.sh` also enables `conf-dir` in `/etc/dnsmasq.conf` (Debian disables it by default). |
+| `Containerfile` | Image: Debian slim + Vibe (uv via pip) + common toolchains + unprivileged user + hardened agent config. Edit the toolchain set per codebase. |
 | `vibe-config.toml` | The agent's hardened configuration (readers + build/test executors allowlisted; raw shell prompts). |
-| `run.sh` | Run as the `sandbox` user. Starts the container: gVisor runtime, resource limits, `/code` ro + `/work` rw, proxy env, launches the agent. Mounts `~/vibe-home` automatically when present. |
-| `auth-setup.sh` | One-time interactive sign-in (`vibe --setup`): OIDC device-code flow or API key. Persists credentials in `~/vibe-home`. |
-| `verify.sh` | Run as the `sandbox` user. Fail-closed egress tests (see below). |
+| `run.sh` | Run as root. Starts the container: runtime, limits, `/code` ro + `/work` rw, proxy env, launches the agent. |
+| `verify.sh` | Run as root. Fail-closed egress tests (see below). |
 | `verify-inner.sh` | The in-container half of the tests (baked into the image). |
+| `auth-setup.sh` | One-time interactive sign-in (OIDC device flow or API key); persists credentials in `/var/lib/sandbox/vibe-home`. |
+
+State created by `setup.sh`: `/etc/sandbox/sandbox-env.sh` (network/image/
+runtime values, sourced by the scripts), `/var/lib/sandbox/work` (agent
+output), `/var/lib/sandbox/vibe-home` (credentials, if you sign in).
 
 ## Verification (run at build time — do not skip)
 
-`verify.sh` runs these from inside a throwaway container (same runtime as
-`run.sh`) and prints PASS/FAIL:
+`sudo ./verify.sh` runs these from inside a throwaway container (same
+runtime and network as `run.sh`) and prints PASS/FAIL:
 
 1. **Proxied Mistral reachable** — `curl` via the proxy to `api.mistral.ai`
    succeeds (any HTTP response; not a connection failure or a proxy 403).
@@ -151,18 +173,18 @@ but the agent won't work until the proxy env is honored.
 - **Watching for injection attempts:** tail Squid's access log and the
   dnsmasq query log (above). Every `TCP_DENIED` is an attempted
   non-allowlisted connection; every DNS query is logged and refused.
-- **Kill switch:** `sudo -u sandbox podman stop <container>` stops the
-  agent; flipping Squid to `http_access deny all` cuts even the Mistral
-  API; stopping the VM is the hard stop.
-- **After a deny:** inspect Squid's log, the dnsmasq log, nftables
-  counters, the container's shell history and the agent's session log —
-  then destroy the VM.
+- **Kill switch:** `sudo podman stop <container>` stops the agent; flipping
+  Squid to `http_access deny all` + `sudo systemctl restart squid` cuts even
+  the Mistral API; stopping the VM is the hard stop.
+- **After a deny:** inspect Squid's log, the dnsmasq log, nftables counters
+  (`sudo nft list table inet sandbox`), the container's shell history and
+  the agent's session log — then destroy the VM.
 - **Teardown:** destroy the VM via your hypervisor. Nothing to clean on the
   host beyond that.
 - **Treat outputs as untrusted.** Everything in `/work` — code, reports,
   anything the agent produced — may contain injected instructions or
   preserved malicious logic aimed at whatever reads or runs it next.
-  Review before copying out (`podman cp`) or running anywhere trusted.
+  Review before copying out or running anywhere trusted.
 
 ## Accepted risks and limitations
 
@@ -172,12 +194,11 @@ but the agent won't work until the proxy env is honored.
   and DNS is refused — but every domain you add to the allowlist becomes a
   potential exfiltration destination. See "Adding domains to the proxy
   allowlist" below.
-- **Kernel/gVisor escape.** runsc shrinks the kernel attack surface
-  dramatically but is not a formal guarantee; a runsc escape or a kernel
-  exploit could reach the host user (rootless) and then need a further
-  privilege escalation to root (Squid/nftables are root-owned). Without
-  runsc installed, the kernel surface is contained only by rootless +
-  cap-drop — install gVisor.
+- **Kernel/gVisor escape.** The workload runs as UID 1000 (unprivileged on
+  the host) and `no-new-privileges` blocks setuid escalation inside the
+  container; a container-runtime escape would land as host UID 1000, and a
+  kernel exploit could still reach root. runsc shrinks the kernel attack
+  surface dramatically but is not a formal guarantee — install gVisor.
 - **Denial of service** within the container is bounded by the resource
   limits (pids/memory/cpus) and the ephemeral filesystem.
 - **Dependency installation at run time fails** — the network is
@@ -217,30 +238,31 @@ reach PyPI):
      is a separate host — PyPI serves package files from there, so both are
      needed for pip.
    - Port 443 is already covered by `SSL_ports`; for other ports add a port
-     ACL (e.g. `acl extra_ports port 8080`) and include it in the allow line.
+     ACL (e.g. `acl extra_ports port 8080`) and include it in the allow line
+     (and in the nftables input chain if it is not 3128/53).
    - For pattern matching beyond subdomains, use `dstdom_regex` instead of
      `dstdomain`.
 
 2. **Apply it**, either by re-running `sudo ./setup.sh` (re-installs all
-   configs from the templates), or directly on the VM:
+   configs from the templates and restarts services), or directly on the VM:
 
    ```bash
    sudoedit /etc/squid/squid.conf     # same edits as above
    sudo squid -k parse -f /etc/squid/squid.conf   # validate
-   sudo systemctl reload squid        # apply
+   sudo systemctl restart squid       # apply (restart, not just reload)
    ```
 
 3. **Test from inside a container** (replace `$GW` with the value from
-   `~/sandbox-env.sh`):
+   `/etc/sandbox/sandbox-env.sh`):
 
    ```bash
-   sudo -u sandbox podman run --rm --network sandbox-net \
+   sudo podman run --rm --network sandbox-net --dns $GW \
      -e HTTPS_PROXY=http://$GW:3128 <image> \
      curl -sS -o /dev/null -w '%{http_code}\n' -x http://$GW:3128 https://pypi.org/simple/
    ```
 
-   Expect a real HTTP response (not 403), and a `TCP_ALLOWED`/`CONNECT` line
-   in `/var/log/squid/access.log`.
+   Expect a real HTTP response (not 403), and a `CONNECT` line in
+   `/var/log/squid/access.log`.
 
 ### Concrete example: allowing `uv` (Python packages)
 
@@ -261,7 +283,7 @@ places to touch if you want the *agent* to invoke uv itself:
    command prompts you.
 2. **Rebuild the image:** `vibe-config.toml` is baked into the image
    (`COPY` in the Containerfile), so re-run `sudo ./setup.sh` after editing
-   it. Proxy-only changes (squid.conf) just need a Squid reload, no rebuild.
+   it. Proxy-only changes (squid.conf) just need a Squid restart, no rebuild.
 
 Then verify with the test command from step 3 above, e.g. proxy a request
 to `https://pypi.org/simple/` and expect a non-403 response.
@@ -281,43 +303,40 @@ so the agent uses your subscription rather than an API key. It works in
 this sandbox, with one credential tradeoff to decide knowingly:
 
 > **Security note:** OIDC sign-in stores a **refresh token** in the
-> container's persistent Vibe home (`~/vibe-home` on the host). This
+> container's persistent Vibe home (`/var/lib/sandbox/vibe-home`). This
 > sandbox executes untrusted-derived code, so an injected agent or executed
 > malware can read that token — and its blast radius is your **subscription
 > until the token expires or is revoked**, which is larger than a
 > spending-capped API key. Local logout may not revoke it server-side.
 > Recommendations: prefer a capped API key for this environment, or use a
-> **separate Mistral account/subscription** for sandbox work; delete
-> `~/vibe-home` on teardown; keep an eye on account usage.
+> **separate Mistral account/subscription** for sandbox work; delete the
+> Vibe home dir on teardown; keep an eye on account usage.
 
 Setup:
 
 1. **Allowlist the auth endpoints.** Uncomment the `acl oidc` example in
    `squid.conf` (and its allow line above `deny all`), then re-run
-   `sudo ./setup.sh` or reload Squid. The CLI-side device-flow endpoints
-   live on `console.mistral.ai`; API calls use `api.mistral.ai` (already
-   allowed). **Verify at build time:** run the sign-in while watching
-   `sudo tail -f /var/log/squid/access.log` and allowlist any additional
-   hosts that show up as `TCP_DENIED`.
-2. **Sign in once:** `sudo -u sandbox ./auth-setup.sh` — in the wizard
-   choose the device-code sign-in, open the printed URL in any browser
-   (your phone works), and enter the code. (An API key can also be stored
-   here instead — the wizard's API-key option writes it to the persistent
-   Vibe home.)
-3. **Use it:** `sudo -u sandbox ./run.sh /path/to/code` — no
-   `MISTRAL_API_KEY` needed; `run.sh` mounts `~/vibe-home` automatically
-   when it exists, so the sign-in survives container restarts.
-4. **Teardown:** delete `~/vibe-home` (it holds the refresh token or key).
-   Optionally sign out from the account's security page to revoke sessions
-   server-side.
+   `sudo ./setup.sh` or `sudo systemctl restart squid`. The CLI-side
+   device-flow endpoints live on `console.mistral.ai`; API calls use
+   `api.mistral.ai` (already allowed). **Verify at build time:** run the
+   sign-in while watching `sudo tail -f /var/log/squid/access.log` and
+   allowlist any additional hosts that show up as `TCP_DENIED`.
+2. **Sign in once:** `sudo ./auth-setup.sh` — in the wizard choose the
+   device-code sign-in, open the printed URL in any browser (your phone
+   works), and enter the code. (An API key can also be stored here instead
+   — or put it in `/etc/sandbox/api-key`, root-only mode 600, and `run.sh`
+   picks it up automatically.)
+3. **Use it:** `sudo ./run.sh /path/to/code` — no `MISTRAL_API_KEY` needed;
+   `run.sh` mounts the Vibe home dir automatically, so the sign-in survives
+   container restarts.
+4. **Teardown:** delete `/var/lib/sandbox/vibe-home` (it holds the refresh
+   token or key). Optionally sign out from the account's security page to
+   revoke sessions server-side.
 
 Notes:
 
 - `auth-setup.sh` sets `VIBE_TOKEN_STORE=file` (no OS keyring inside the
   container) and `VIBE_CLI_OIDC_FLOW=device` (headless-friendly flow).
-- Files in `~/vibe-home` and `/work` may appear owned by subuids on the
-  host (rootless user-namespace mapping) — manage them via the container
-  or with `sudo`.
 - If both an OIDC sign-in and `MISTRAL_API_KEY` are present, interactive
   Vibe sessions prefer OIDC; unset the key env var to avoid ambiguity.
 
@@ -332,49 +351,39 @@ Notes:
   Containerfile and `vibe-config.toml` with your agent's equivalent
   hardening.
 - **Resource limits:** override `SANDBOX_PIDS` / `SANDBOX_MEM` /
-  `SANDBOX_CPUS` in `~/sandbox-env.sh`.
+  `SANDBOX_CPUS` in `/etc/sandbox/sandbox-env.sh`.
 - **Toolchains:** edit the package list in the `Containerfile` and re-run
-  `setup.sh` to rebuild the image.
+  `sudo ./setup.sh` to rebuild the image.
+- **Subnet:** override `SANDBOX_SUBNET` / `SANDBOX_GW` when running
+  `setup.sh` if the defaults clash with existing networks.
 
-- **Resource limits not enforced / cgroup warnings from podman** ("no
-  systemd user session available"): `setup.sh` runs `loginctl enable-linger`
-  for the sandbox user — without a user session, rootless podman falls back
-  to cgroupfs and `--pids-limit`/`--memory`/`--cpus` may not be enforced.
-  If you skipped setup, run `sudo loginctl enable-linger sandbox`.
-- **Image build fails with `Unable to locate package uv`:** fixed — uv is
-  not packaged in Debian trixie; the Containerfile now installs it via pip.
-  Pull the latest repo and re-run `setup.sh`.
+## Troubleshooting
 
-- **Rootless podman fails with `XDG_RUNTIME_DIR` errors** (e.g. when running
-  `sudo -u sandbox ./run.sh`): `sudo -u` does not set `XDG_RUNTIME_DIR`.
-  `setup.sh` creates `/run/user/<uid>` with correct ownership and the
-  scripts export it when present — re-run `sudo ./setup.sh`, or log in as
-  the sandbox user once (`su - sandbox`) so logind sets it up.
-- **`setup.sh` cannot detect the network subnet/gateway:** the network may
-  be left over from a previous failed run. Remove it and re-run:
-  `uid=$(id -u sandbox); sudo -u sandbox XDG_RUNTIME_DIR=/run/user/$uid podman network rm sandbox-net && sudo ./setup.sh`.
-  Fresh setups create the network with an explicit subnet/gateway
-  (default `10.89.0.0/24` / `10.89.0.1`, override via `SANDBOX_SUBNET` /
-  `SANDBOX_GW` env vars), so detection is only needed for pre-existing
-  networks.
-
-- **Test 1 fails (container can't reach host Squid):** the container→host
-  address under rootless networking differs from the detected gateway.
-  Check `sandbox-env.sh` (written by `setup.sh`) and the Squid/dnsmasq
-  listen addresses; find the address the container actually uses to reach
-  the host.
-- **Test 2 succeeds (direct internet works):** the internal network didn't
-  apply. Check `podman network inspect sandbox-net` shows `internal: true`
-  and that `run.sh`/`verify.sh` attach to that network. Do not proceed
-  until this test fails.
-- **Test 5 fails (DNS resolves):** dnsmasq has an upstream — check
-  `/etc/dnsmasq.d/sandbox.conf` has `no-resolv` and no `server=` lines,
-  and that no other dnsmasq config adds servers.
+- **`setup.sh` fails creating the network: "subnet already used":** another
+  network (possibly a rootless one from an earlier version of this repo)
+  uses the same subnet. Remove it (`podman network rm <name>` as the owning
+  user) or re-run with `SANDBOX_SUBNET=10.87.0.0/24 SANDBOX_GW=10.87.0.1 sudo ./setup.sh`.
+- **Container can't reach the gateway (verify test 1 fails):** check the
+  network exists rootful (`sudo podman network inspect sandbox-net`), that
+  the bridge is up once a container has joined (`ip -br addr | grep podman`),
+  and that squid/dnsmasq are active (`systemctl is-active squid dnsmasq`).
+  Note the bridge is created lazily — on first container join, not at
+  network creation.
+- **Test 2 succeeds (direct internet works):** the network is not internal.
+  Recreate it: `sudo podman network rm sandbox-net && sudo ./setup.sh`.
+  Do not proceed until this test fails.
+- **Test 4/5 fail (DNS not logged / resolves anyway):** check
+  `grep conf-dir /etc/dnsmasq.conf` shows an active
+  `conf-dir=/etc/dnsmasq.d` line (setup.sh adds it; Debian disables it by
+  default), `systemctl is-active dnsmasq`, and that no other dnsmasq config
+  adds `server=` lines.
+- **Changes to squid.conf don't take effect:** use `systemctl restart
+  squid`, not just `reload` — and note `setup.sh` overwrites
+  `/etc/squid/squid.conf` from the repo template on every run.
 - **runsc problems (container won't start):** set `SANDBOX_RUNTIME=runc`
-  in `~/sandbox-env.sh` to fall back (with the reduced kernel containment
-  noted above), and check [gVisor's docs](https://gvisor.dev/docs/) —
-  rootless + runsc + custom networks is the most version-sensitive part of
-  this setup.
+  in `/etc/sandbox/sandbox-env.sh` to fall back (with the reduced kernel
+  containment noted above), and check
+  [gVisor's docs](https://gvisor.dev/docs/).
 - **Agent works but nothing appears in Squid's log:** the agent is not using
   the proxy. Check `HTTPS_PROXY`/`HTTP_PROXY` are set in the container and
   honored by the agent's HTTP client.
@@ -382,6 +391,9 @@ Notes:
   allowlisted the registries — run-time package installation is blocked by
   default (see Accepted risks). Extend the Containerfile toolchains, vendor
   dependencies, or add the registry to the allowlist.
+- **Permission denied reading the repo as root:** root bypasses normal
+  permission checks, so this is rare; if a script fails on a path inside a
+  `700` home directory, run it from a root-readable location.
 
 ## License
 

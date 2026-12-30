@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# verify.sh — host-side wrapper. Run as the dedicated sandbox user:
-#   sudo -u sandbox ./verify.sh
+# verify.sh — host-side wrapper. Run as root:
+#   sudo ./verify.sh
 # Runs verify-inner.sh inside a throwaway container attached to the
-# internal network, then checks the dnsmasq query log on the host.
+# internal network (same runtime as run.sh), then checks the dnsmasq
+# query log on the host.
 set -uo pipefail
 cd "$(dirname "$0")"
 
-[[ -f "$HOME/sandbox-env.sh" ]] && source "$HOME/sandbox-env.sh"
-
-# Rootless podman needs XDG_RUNTIME_DIR, which `sudo -u` does not set.
-if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
-  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-fi
-
+ENV_FILE="${SANDBOX_ENV_FILE:-/etc/sandbox/sandbox-env.sh}"
+[[ -f "$ENV_FILE" ]] && source "$ENV_FILE"
 NET="${SANDBOX_NET:-sandbox-net}"
 IMAGE="${SANDBOX_IMAGE:-vibe-sandbox}"
 GW="${SANDBOX_GW:?sandbox-env.sh not found — run setup.sh first (or set SANDBOX_GW)}"
@@ -37,7 +33,7 @@ if grep -q "dnslog-test" /var/log/dnsmasq-sandbox.log 2>/dev/null; then
   echo "PASS (query found in /var/log/dnsmasq-sandbox.log)"
 else
   echo "FAIL (no dnslog-test query in /var/log/dnsmasq-sandbox.log)"
-  echo "  check: container --dns points at $GW; dnsmasq listens on $GW; log file is readable"
+  echo "  check: container --dns points at $GW; dnsmasq running with the sandbox conf; conf-dir enabled"
   rc=1
 fi
 
