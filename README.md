@@ -338,6 +338,19 @@ Notes:
 
 ## Troubleshooting
 
+- **Rootless podman fails with `XDG_RUNTIME_DIR` errors** (e.g. when running
+  `sudo -u sandbox ./run.sh`): `sudo -u` does not set `XDG_RUNTIME_DIR`.
+  `setup.sh` creates `/run/user/<uid>` with correct ownership and the
+  scripts export it when present — re-run `sudo ./setup.sh`, or log in as
+  the sandbox user once (`su - sandbox`) so logind sets it up.
+- **`setup.sh` cannot detect the network subnet/gateway:** the network may
+  be left over from a previous failed run. Remove it and re-run:
+  `uid=$(id -u sandbox); sudo -u sandbox XDG_RUNTIME_DIR=/run/user/$uid podman network rm sandbox-net && sudo ./setup.sh`.
+  Fresh setups create the network with an explicit subnet/gateway
+  (default `10.89.0.0/24` / `10.89.0.1`, override via `SANDBOX_SUBNET` /
+  `SANDBOX_GW` env vars), so detection is only needed for pre-existing
+  networks.
+
 - **Test 1 fails (container can't reach host Squid):** the container→host
   address under rootless networking differs from the detected gateway.
   Check `sandbox-env.sh` (written by `setup.sh`) and the Squid/dnsmasq

@@ -28,6 +28,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 [[ -f "$HOME/sandbox-env.sh" ]] && source "$HOME/sandbox-env.sh"
+
+# Rootless podman needs XDG_RUNTIME_DIR, which `sudo -u` does not set.
+if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+
 NET="${SANDBOX_NET:-sandbox-net}"
 IMAGE="${SANDBOX_IMAGE:-vibe-sandbox}"
 GW="${SANDBOX_GW:?sandbox-env.sh not found — run setup.sh first (or set SANDBOX_GW)}"
