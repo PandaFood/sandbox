@@ -54,7 +54,12 @@ VIBE_HOME_DIR="${SANDBOX_VIBE_HOME_DIR:-/var/lib/sandbox/vibe-home}"
 CODE_DIR="${1:?usage: $0 /absolute/path/to/untrusted-code [work-dir]}"
 CODE_DIR="$(realpath "$CODE_DIR")"
 [[ -d "$CODE_DIR" ]] || { echo "not a directory: $CODE_DIR" >&2; exit 1; }
-mkdir -p "$WORK_DIR"
+# If the work dir doesn't exist yet, create it owned by the container user
+# (this script runs as root; without the chown the agent couldn't write).
+if [[ ! -d "$WORK_DIR" ]]; then
+  mkdir -p "$WORK_DIR"
+  chown "${SANDBOX_UID:-1000}:${SANDBOX_UID:-1000}" "$WORK_DIR"
+fi
 
 # Auth: pass the API key through only if provided (env or root-only file).
 AUTH_ENV=()
