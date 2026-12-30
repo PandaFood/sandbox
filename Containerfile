@@ -42,7 +42,7 @@ ENV UV_TOOL_DIR=/opt/uv-tools \
     UV_TOOL_BIN_DIR=/usr/local/bin \
     UV_PYTHON_INSTALL_DIR=/opt/uv-python
 RUN uv tool install --python /usr/bin/python3 mistral-vibe \
- && chmod -R a+rX /opt/uv-tools /opt/uv-python
+ && chmod -R a+rX /opt/uv-tools
 
 # Unprivileged user inside the container; the agent runs as this user.
 RUN useradd --create-home --shell /bin/bash analyst
