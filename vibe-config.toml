@@ -1,0 +1,57 @@
+# Hardened Mistral Vibe configuration for the sandbox analysis dir.
+# Installed by the Containerfile at /home/analyst/analysis/.vibe/config.toml.
+# The agent runs with this as its project config (cwd = analysis dir,
+# started with --trust so this file loads; /code and /work are --add-dir
+# only and never trusted).
+#
+# THREAT MODEL (execution in scope): the agent works with an untrusted
+# codebase from /code (read-only) and writes its output to /work (writable).
+# It may EXECUTE build/test commands. Anything in /work is treated as
+# untrusted too — prompt injection can launder malicious logic through the
+# agent's output. Containment therefore rests on the container boundary
+# (rootless podman, gVisor/runsc runtime, cap-drop, resource limits,
+# ephemeral filesystem) and the network (internal network; sole egress is
+# the host Squid allowlist = api.mistral.ai:443; DNS is log-and-refuse).
+# See README "Accepted risks".
+
+# File writes are ALLOWED so the agent can produce its output. accept-edits
+# auto-approves edits inside the workspace, but
+# still asks for shell commands outside the allowlist and for edits to
+# files that decide what runs later (.vibe/config.toml, .vibe/hooks.toml).
+# Writes are confined to the analysis dir / /work by outside_workdir
+# below and to the container's ephemeral filesystem; the untrusted code
+# at /code is mounted READ-ONLY at the container level.
+default_approval_policy = "accept-edits"
+
+# Refuse file/shell access outside the working dir (the code and work
+# dirs are reachable via --add-dir, which is exempt from this check).
+outside_workdir = "deny"
+
+# Avoid deny-log noise and reduce surface: telemetry and update checks
+# phone home to non-allowlisted destinations; connectors need credentials
+# that do not exist here anyway.
+enable_telemetry = false
+enable_update_checks = false
+enable_connectors = false
+
+# No background processes, no web tools. File writes are allowed (see
+# policy above).
+disabled_tools = ["process_start", "web_search", "web_fetch"]
+
+# Shell: common readers AND build/test executors are allowlisted so the
+# agent can run builds/tests autonomously. Raw shells (bash/sh -c) are
+# NOT allowlisted — anything not listed here prompts the user, who is
+# present and watching. Note: allowlisted interpreters (python3, node,
+# ...) can execute arbitrary code from /code or /work; that is the
+# accepted scope, contained by gVisor + proxy-only egress + limits.
+# `find -exec` still prompts even when allowlisted (built-in special case).
+[tools.bash]
+permission = "ask"
+allowlist = [
+  # readers
+  "ls", "cat", "head", "tail", "wc", "file", "rg", "grep", "find", "tree",
+  "git status", "git log", "git show", "git diff", "git init", "git add",
+  # build / test executors (execution in scope — see threat model above)
+  "python3", "python", "pytest", "node", "npm", "npx",
+  "make", "cmake", "gcc", "g++", "cc", "go", "cargo", "rustc",
+]
