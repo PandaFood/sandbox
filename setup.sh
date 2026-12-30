@@ -103,12 +103,15 @@ echo "== 6/7: building image '$IMAGE' (rootful storage) =="
 podman build -t "$IMAGE" -f Containerfile .
 
 echo "== 7/7: runtime detection + env file =="
-RUNTIME="runc"
-if command -v runsc >/dev/null 2>&1; then
-  RUNTIME="runsc"
+RUNTIME=""
+for rt in runsc crun runc; do
+  command -v "$rt" >/dev/null 2>&1 && RUNTIME="$rt" && break
+done
+RUNTIME="${RUNTIME:-runc}"
+if [[ "$RUNTIME" == "runsc" ]]; then
   echo "gVisor (runsc) found — containers will use the runsc runtime"
 else
-  echo "NOTE: runsc (gVisor) not found — containers will use runc."
+  echo "NOTE: using OCI runtime '$RUNTIME' (gVisor/runsc not found)."
   echo "Install gVisor per https://gvisor.dev/docs/user_guide/install/"
   echo "and re-run setup.sh to enable the runsc runtime."
 fi

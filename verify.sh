@@ -12,6 +12,9 @@ ENV_FILE="${SANDBOX_ENV_FILE:-/etc/sandbox/sandbox-env.sh}"
 NET="${SANDBOX_NET:-sandbox-net}"
 IMAGE="${SANDBOX_IMAGE:-vibe-sandbox}"
 GW="${SANDBOX_GW:?sandbox-env.sh not found — run setup.sh first (or set SANDBOX_GW)}"
+if [[ -z "${SANDBOX_RUNTIME:-}" ]]; then
+  for rt in runsc crun runc; do command -v "$rt" >/dev/null 2>&1 && SANDBOX_RUNTIME="$rt" && break; done
+fi
 RUNTIME="${SANDBOX_RUNTIME:-runc}"
 
 echo "network=$NET image=$IMAGE gateway=$GW runtime=$RUNTIME"
